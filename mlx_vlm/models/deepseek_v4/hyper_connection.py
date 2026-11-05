@@ -390,6 +390,21 @@ class HyperConnection(nn.Module):
         if z.shape[1] <= DECODE_BLOCK_SIZE:
             if z.shape[0] == 1 and z.shape[1] > 1 and not self.training:
                 return tokenwise(lambda part: part @ self.fn.T, z)
+            if (
+                z.shape[1] == 1
+                and 1 < z.shape[0] <= DECODE_BLOCK_SIZE // 2
+                and not self.training
+            ):
+                # With more than one row MLX switches `z @ fn.T` to a GEMM kernel
+                # that is several times slower than its matvec at this shape. Doing
+                # `fn @ row` for each row keeps the matvec geometry in one dispatch.
+                # Only small single-token batches win: measured on M3 Pro at B=2/4
+                # this is 1.3-1.5x faster, while B>=8 is slower and drifts further
+                # from the GEMM result. Training and multi-token calls keep the
+                # original path unchanged.
+                B = z.shape[0]
+                col = z.reshape(B, z.shape[-1], 1)
+                return (self.fn @ col).squeeze(-1).reshape(B, 1, -1)
             return z @ self.fn.T
         return tiled_linear(lambda part: part @ self.fn.T, z)
 
